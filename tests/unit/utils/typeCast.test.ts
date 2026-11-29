@@ -1,5 +1,7 @@
 import { describe, test, expect, mock } from 'bun:test';
-import { typeCast, typeCastExecute } from 'utils/typeCast';
+import { Types } from 'mysql2';
+import type { FieldPacket, RowDataPacket } from 'mysql2/promise';
+import { roundPreparedNumbers, typeCast, typeCastExecute, typeCastPreparedQuery } from 'utils/typeCast';
 
 type FieldOpts = {
   type: string;
@@ -119,5 +121,44 @@ describe('typeCastExecute (binary protocol)', () => {
     const next = mock(() => 'native');
     expect(typeCastExecute(field({ type: 'BLOB', charset: BINARY_CHARSET }), next)).toBe('native');
     expect(next).toHaveBeenCalled();
+  });
+});
+
+describe('typeCastPreparedQuery', () => {
+  test('keeps query booleans and binary value types', () => {
+    const next = mock(() => 'unused');
+    const bytes = Buffer.from([0, 255]);
+    expect(typeCastPreparedQuery(field({ type: 'TINY', length: 1, string: () => '0' }), next)).toBe(false);
+    expect(typeCastPreparedQuery(field({ type: 'VAR_STRING', charset: BINARY_CHARSET, buffer: () => bytes }), next)).toBe(bytes);
+    expect(typeCastPreparedQuery(field({ type: 'BLOB', charset: BINARY_CHARSET, buffer: () => null }), next)).toEqual([null]);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  test('rounds FLOAT columns using result metadata and respects duplicate aliases', () => {
+    const fields = [
+      { name: 'reading', columnType: Types.FLOAT, decimals: 31 },
+      { name: 'scaled', columnType: Types.FLOAT, decimals: 4 },
+      { name: 'missing', columnType: Types.FLOAT, decimals: 31 },
+      { name: 'duplicate', columnType: Types.FLOAT, decimals: 31 },
+      { name: 'duplicate', columnType: Types.DOUBLE, decimals: 31 },
+    ] as FieldPacket[];
+    const rows = [{ reading: 123456.5, scaled: Math.fround(1.2346), missing: null, duplicate: 123456.5 }] as RowDataPacket[];
+    roundPreparedNumbers(rows, fields, {});
+    expect(rows[0]).toEqual({ reading: 123456, scaled: 1.2346, missing: null, duplicate: 123456.5 } as RowDataPacket);
+  });
+
+  test('preserves the scale of DOUBLE columns with array and nested results', () => {
+    const value = -8.900000000311437e-7;
+    const fields = [
+      { table: 'vehicle', name: 'scaled', columnType: Types.DOUBLE, decimals: 8 },
+      { table: 'details', name: 'scaled', columnType: Types.DOUBLE, decimals: 31 },
+    ] as FieldPacket[];
+    const byPosition = [[value, value]];
+    roundPreparedNumbers(byPosition as unknown as RowDataPacket[], fields, { rowsAsArray: true });
+    expect(byPosition).toEqual([[-8.9e-7, value]]);
+
+    const byTable = [{ vehicle: { scaled: value }, details: { scaled: value } }];
+    roundPreparedNumbers(byTable as RowDataPacket[], fields, { nestTables: true });
+    expect(byTable).toEqual([{ vehicle: { scaled: -8.9e-7 }, details: { scaled: value } }]);
   });
 });
