@@ -26,11 +26,12 @@ The two imports are independent and can appear in either order. Builder-only res
 ## Supported API
 
 - `Builder.table(name)` starts a SELECT with all columns selected by default.
-- `:select({ 'id', 'name' })` selects a non-empty dense array of column identifiers. Omit this call to select all columns; `:select('*')` is unsupported.
+- `:select('id', 'name')` and `:select({ 'id', 'name' })` select the same columns. Use `:select('*')` or omit `:select()` to select all columns.
 - `:where(predicate)` adds a predicate. Repeated calls combine with AND.
+- `:where('column = ?')` adds a comparison whose value is supplied to `:get(...)` or `:first(...)` at execution. Supply one value for each string predicate in the order added. Supported operators are `=`, `!=`, `<>`, `>`, `>=`, `<`, `<=`, and `LIKE`. Use a bare or dot-separated identifier and a single plain `?`.
 - `:limit(number)` sets a non-negative safe integer limit, including zero.
-- `:get(callback?)` returns a list of rows.
-- `:first(callback?)` returns one row or `nil`. It caps the limit at one and preserves an explicit zero limit.
+- `:get(...)` returns a list of rows. Pass any binding values as separate arguments, followed by an optional callback.
+- `:first(...)` returns one row or `nil` and accepts the same arguments as `:get(...)`. It caps the limit at one and preserves an explicit zero limit.
 - `:insert(rowOrRows, callback?)` accepts one non-empty column/value map or a dense array of maps with identical keys. It returns the insert ID (the first generated ID for multiple rows).
 - `:update(values, callback?)` accepts a non-empty column/value map and returns affected rows. It requires a predicate unless `:allowAll()` is explicitly called.
 - `:allowAll()` permits an update without a predicate. A supplied predicate is still honored. It returns a new builder and is rejected by SELECT and INSERT terminals.
