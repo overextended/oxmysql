@@ -163,16 +163,42 @@ local function copySelection(value)
 end
 
 local comparisonOperators = { eq = true, ne = true, gt = true, gte = true, lt = true, lte = true, like = true }
+local placeholderOperators = {
+	['='] = 'eq',
+	['!='] = 'ne',
+	['<>'] = 'ne',
+	['>'] = 'gt',
+	['>='] = 'gte',
+	['<'] = 'lt',
+	['<='] = 'lte',
+	LIKE = 'like',
+}
+local placeholderKind = {}
 
 local function comparisonPredicate(operator, column, value)
 	assert(operator ~= 'like' or type(value) == 'string', 'queryBuilder: like pattern must be a string')
 	return { kind = 'comparison', operator = operator, column = columnExpression(column), value = builderValue(value) }
 end
 
-local function copyPredicate(value, depth)
+local function placeholderPredicate(expression, index)
+	local column, operator = expression:match('^%s*([%w_.$]+)%s*([<>=!]+)%s*%?%s*$')
+	if not column then
+		column, operator = expression:match('^%s*([%w_.$]+)%s+(%a+)%s*%?%s*$')
+	end
+	operator = operator and placeholderOperators[operator:upper()]
+	assert(operator, 'queryBuilder: expected a column, comparison operator, and ? in string where predicate')
+	return { kind = placeholderKind, operator = operator, column = builderIdentifier(column), index = index }
+end
+
+local function copyPredicate(value, depth, bindings)
 	depth = depth or 0
 	assert(depth < 64, 'queryBuilder: predicate nesting exceeds 64 levels')
-	if type(value) == 'table' and rawget(value, 'kind') == 'raw' then return copyRaw(value) end
+	local kind = type(value) == 'table' and rawget(value, 'kind')
+	if kind == 'raw' then return copyRaw(value) end
+	if kind == placeholderKind then
+		assert(bindings, 'queryBuilder: string where predicates with ? require get() or first()')
+		return comparisonPredicate(value.operator, value.column, bindings[value.index])
+	end
 	builderRecord(value, { kind = true, operator = true, column = true, value = true, values = true, predicates = true },
 		'predicate')
 	if value.kind == 'comparison' then
@@ -197,7 +223,7 @@ local function copyPredicate(value, depth)
 		builderRecord(value, { kind = true, operator = true, predicates = true }, 'group')
 		assert(value.operator == 'allOf' or value.operator == 'anyOf', 'queryBuilder: unsupported group operator')
 		local predicates = builderArray(value.predicates, value.operator .. ' predicates', function(child)
-			return copyPredicate(child, depth + 1)
+			return copyPredicate(child, depth + 1, bindings)
 		end)
 		return { kind = 'group', operator = value.operator, predicates = predicates }
 	end
@@ -271,18 +297,36 @@ local function copyState(builder)
 end
 
 function Builder.table(name)
-	return newBuilder({ kind = 'select', from = builderIdentifier(name), columns = '*' })
+	return newBuilder({ kind = 'select', from = builderIdentifier(name) })
 end
 
-function builderMethods:select(columns)
+function builderMethods:select(...)
+	local count = select('#', ...)
+	local columns = ...
+	if count ~= 1 or type(columns) ~= 'table' or rawget(columns, 'kind') ~= nil then
+		columns = { ... }
+		assert(#columns == count, 'queryBuilder: select requires non-nil columns')
+	end
+	local selections = builderArray(columns, 'select columns', function(value)
+		if value == '*' then
+			assert(#columns == 1, 'queryBuilder: select requires * to be the only column')
+			return value
+		end
+		return copySelection(value)
+	end)
 	local spec = copyState(self)
-	spec.columns = builderArray(columns, 'select columns', copySelection)
+	spec.columns = selections[1] == '*' and '*' or selections
 	return newBuilder(spec)
 end
 
 function builderMethods:where(predicate)
 	local spec = copyState(self)
-	predicate = copyPredicate(predicate)
+	if type(predicate) == 'string' then
+		spec.bindingCount = (spec.bindingCount or 0) + 1
+		predicate = placeholderPredicate(predicate, spec.bindingCount)
+	else
+		predicate = copyPredicate(predicate)
+	end
 	if spec.where then
 		local predicates = {}
 		if spec.where.kind == 'group' and spec.where.operator == 'allOf' then
@@ -338,44 +382,60 @@ function builderMethods:allowAll()
 	return newBuilder(spec)
 end
 
+local function isCallback(value)
+	return type(value) == 'function' or (type(value) == 'table' and value.__cfx_functionReference)
+end
+
 local function executeBuilder(spec, mode, cb)
 	if cb ~= nil then
-		assert(type(cb) == 'function' or (type(cb) == 'table' and cb.__cfx_functionReference),
-			'queryBuilder: callback must be a function')
+		assert(isCallback(cb), 'queryBuilder: callback must be a function')
 		return oxmysql.queryBuilder(nil, spec, mode, cb, resourceName, options.return_callback_errors)
 	end
 	return await(oxmysql.queryBuilder, spec, mode)
 end
 
-local function selectSpec(builder, first)
+local function executeSelect(builder, mode, ...)
 	local spec = copyState(builder)
 	assert(spec.allowAll == nil, 'queryBuilder: allowAll() is only supported for update and delete')
+	local expected = spec.bindingCount or 0
+	spec.bindingCount = nil
+	local bindings = table.pack(...)
+	local last = bindings[bindings.n]
+	local cb
+	if isCallback(last) or (last == nil and bindings.n == expected + 1) then
+		cb = last
+		bindings.n = bindings.n - 1
+	end
+	assert(bindings.n == expected,
+		('queryBuilder: expected %d read bindings, received %d'):format(expected, bindings.n))
+
 	spec.from = copyIdentifier(spec.from)
+	spec.columns = spec.columns or '*'
 	if spec.columns ~= '*' then
 		spec.columns = builderArray(spec.columns, 'select columns', copySelection)
 	end
-	if spec.where then spec.where = copyPredicate(spec.where) end
+	if spec.where then spec.where = copyPredicate(spec.where, 0, bindings) end
 	if spec.groupBy then spec.groupBy = builderArray(spec.groupBy, 'groupBy columns', copyIdentifier) end
 	if spec.orderBy then
 		spec.orderBy = builderArray(spec.orderBy, 'orderBy', function(entry)
 			return { column = copyIdentifier(entry.column), direction = entry.direction }
 		end)
 	end
-	if first then spec.limit = math.min(spec.limit or 1, 1) end
-	return spec
+	if mode == 'single' then spec.limit = math.min(spec.limit or 1, 1) end
+	return executeBuilder(spec, mode, cb)
 end
 
-function builderMethods:get(cb)
-	return executeBuilder(selectSpec(self), 'query', cb)
+function builderMethods:get(...)
+	return executeSelect(self, 'query', ...)
 end
 
-function builderMethods:first(cb)
-	return executeBuilder(selectSpec(self, true), 'single', cb)
+function builderMethods:first(...)
+	return executeSelect(self, 'single', ...)
 end
 
 local function mutationState(builder)
 	local spec = copyState(builder)
-	assert(spec.columns == '*' and spec.limit == nil, 'queryBuilder: mutations do not support select() or limit()')
+	assert(spec.columns == nil and spec.limit == nil, 'queryBuilder: mutations do not support select() or limit()')
 	assert(spec.groupBy == nil, 'queryBuilder: mutations do not support groupBy()')
 	assert(spec.orderBy == nil, 'queryBuilder: mutations do not support orderBy()')
 	return spec

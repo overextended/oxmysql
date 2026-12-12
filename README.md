@@ -62,6 +62,19 @@ local affectedRows = Builder.table('users')
 local count = MySQL.scalar.await('SELECT COUNT(*) FROM users')
 ```
 
+Use `:select('id', 'name')` or `:select({ 'id', 'name' })` to select specific columns. Use `:select('*')` or omit `:select()` to select all columns.
+
+To reuse a lookup, pass each `?` value to `:get(...)` or `:first(...)` in the order the string predicates were added. Both methods accept an optional final callback.
+
+```lua
+local selectStash = Builder.table('ox_inventory')
+    :select('data')
+    :where('owner = ?')
+    :where('name = ?')
+
+local stash = selectStash:first('cid12345', 'armoury')
+```
+
 - `insert(rowOrRows, callback?)` accepts a non-empty row map or a dense array of rows with identical column names.
 - `update(values, callback?)` requires a `where` predicate; use `:allowAll():update(values)` to deliberately update every row.
 
