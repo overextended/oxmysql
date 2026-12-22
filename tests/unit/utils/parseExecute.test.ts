@@ -46,6 +46,11 @@ describe('parseExecute', () => {
     expect(parseExecute(2, [1, 2])).toEqual([[1, 2]]);
   });
 
+  test('array containing null does not throw in object-batch check', () => {
+    expect(parseExecute(1, [null] as any)).toEqual([[null]]);
+    expect(parseExecute(2, [{ 1: 'a' }, null] as any)).toEqual([[{ 1: 'a' }, null]]);
+  });
+
   test('a single positional object is normalised then wrapped', () => {
     expect(parseExecute(2, { 1: 'a', 2: 'b' } as any)).toEqual([['a', 'b']]);
   });
