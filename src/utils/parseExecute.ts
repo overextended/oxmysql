@@ -29,7 +29,7 @@ export const parseExecute = (placeholders: number, parameters: CFXParameters) =>
   }
 
   if (!parameters.every(Array.isArray)) {
-    if (parameters.every((item) => typeof item === 'object')) {
+    if (parameters.every((item) => item !== null && typeof item === 'object')) {
       const arr: unknown[][] = [];
 
       parameters.forEach((value, index) => {
