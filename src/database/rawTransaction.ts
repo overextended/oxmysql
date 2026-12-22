@@ -42,14 +42,16 @@ export const rawTransaction = async (
     const hasProfiler = await runProfiler(connection, invokingResource);
     await connection.beginTransaction();
     const transactionsLength = transactions.length;
+    let batchStart = 0;
 
     for (let i = 0; i < transactionsLength; i++) {
       const transaction = transactions[i];
       const startTime = !hasProfiler && performance.now();
       await connection.query(transaction.query, transaction.params);
 
-      if (hasProfiler && ((i > 0 && i % 100 === 0) || i === transactionsLength - 1)) {
-        await profileBatchStatements(connection, invokingResource, transactions, null, i < 100 ? 0 : i);
+      if (hasProfiler && ((i + 1) % 100 === 0 || i === transactionsLength - 1)) {
+        await profileBatchStatements(connection, invokingResource, transactions, null, batchStart);
+        batchStart = i + 1;
       } else if (startTime) {
         logQuery(invokingResource, transaction.query, performance.now() - startTime, transaction.params);
       }

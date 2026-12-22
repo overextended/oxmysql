@@ -43,6 +43,7 @@ export const rawExecute = async (
     const hasProfiler = await runProfiler(connection, invokingResource);
     const parametersLength = parameters.length == 0 ? 1 : parameters.length;
     const response = [] as any[];
+    let batchStart = 0;
 
     for (let index = 0; index < parametersLength; index++) {
       const values = parameters[index];
@@ -62,8 +63,9 @@ export const rawExecute = async (
         }
       } else response.push(unpack ? parseResponse(type, result) : result);
 
-      if (hasProfiler && ((index > 0 && index % 100 === 0) || index === parametersLength - 1)) {
-        await profileBatchStatements(connection, invokingResource, query, parameters, index < 100 ? 0 : index);
+      if (hasProfiler && ((index + 1) % 100 === 0 || index === parametersLength - 1)) {
+        await profileBatchStatements(connection, invokingResource, query, parameters, batchStart);
+        batchStart = index + 1;
       } else if (startTime) {
         logQuery(invokingResource, query, performance.now() - startTime, values);
       }
