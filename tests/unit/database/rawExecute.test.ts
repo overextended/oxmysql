@@ -84,6 +84,35 @@ describe('rawExecute', () => {
     logSpy.mockRestore();
   });
 
+  test('flushes profiler batches every 100 statements with contiguous offsets', async () => {
+    setConvar('mysql_debug', 'true');
+    config.setDebug();
+    const logSpy = spyOn(console, 'log').mockImplementation(() => {});
+    const originalQuery = conn.query.bind(conn);
+    let pending = 0;
+    conn.execute = async (sql: string, values?: any) => {
+      pending++;
+      return originalQuery(sql, values);
+    };
+    conn.query = async (sql: string, values?: any) => {
+      if (sql.includes('INFORMATION_SCHEMA.PROFILING')) {
+        const count = Math.min(pending, 100);
+        pending = 0;
+        return [Array.from({ length: count }, () => ({ duration: '1.0000' })), []];
+      }
+      if (sql === 'SET profiling_history_size = 0') pending = 0;
+      return originalQuery(sql, values);
+    };
+
+    const params = Array.from({ length: 150 }, (_, i) => [i]);
+    await rawExecute('res', 'INSERT INTO t (a) VALUES (?)', params);
+
+    const logged = logSpy.mock.calls.map((c) => String(c[0]));
+    logSpy.mockRestore();
+    expect(logged).toHaveLength(150);
+    for (let i = 0; i < 150; i++) expect(logged[i]).toContain(`[${i}]`);
+  });
+
   test('passes a failed connection checkout to the callback instead of rejecting', async () => {
     setConnectionFactory(() => {
       throw new Error('connect ECONNREFUSED 127.0.0.1:3306');
