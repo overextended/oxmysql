@@ -159,6 +159,28 @@ describe('unsupported profiling fallback', () => {
   });
 });
 
+test('does not re-enable profiling when marked unsupported while setup is in flight', async () => {
+  const profiler = await freshProfiler();
+  let releaseFirstQuery!: () => void;
+  const conn = fakeConn();
+  const originalQuery = conn.query;
+  spyOn(conn, 'query').mockImplementation(async (sql) => {
+    if (sql === 'SET profiling_history_size = 0') {
+      await new Promise<void>((resolve) => {
+        releaseFirstQuery = resolve;
+      });
+    }
+    return originalQuery(sql);
+  });
+
+  const pending = profiler.runProfiler(conn as any, 'res');
+  profiler.markProfilerUnsupported();
+  releaseFirstQuery();
+
+  expect(await pending).toBe(false);
+  expect(await profiler.runProfiler(conn as any, 'res')).toBe(false);
+});
+
 test('handles concurrent setup outcomes and logs batches with a parameter offset', async () => {
   const profiler = await freshProfiler();
   const conn = fakeConn([{ duration: '2.5000' }]);
@@ -168,7 +190,7 @@ test('handles concurrent setup outcomes and logs batches with a parameter offset
   spyOn(failingConn, 'query').mockRejectedValue(new Error('profiling unavailable'));
   expect(
     await Promise.all([profiler.runProfiler(failingConn as any, 'res'), profiler.runProfiler(conn as any, 'res')]),
-  ).toEqual([false, true]);
+  ).toEqual([false, false]);
   expect(warn.mock.calls).toEqual([
     [
       '^3Query profiling is unavailable on this database server (profiling unavailable). Falling back to basic query timing.^0',
@@ -188,5 +210,5 @@ test('handles concurrent setup outcomes and logs batches with a parameter offset
   profiler.markProfilerUnsupported();
   expect(await profiler.runProfiler(conn as any, 'res')).toBe(false);
   await profiler.profileBatchStatements(conn as any, 'res', 'SELECT 1', [], 0);
-  expect(query).toHaveBeenCalledTimes(2);
+  expect(query).toHaveBeenCalledTimes(1);
 });

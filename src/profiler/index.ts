@@ -41,6 +41,8 @@ export async function runProfiler(connection: MySql, invokingResource: string) {
   try {
     for (const statement of profilerStatements) await connection.query(statement);
 
+    if (profilerSupported === false) return false;
+
     profilerSupported = true;
 
     return true;
